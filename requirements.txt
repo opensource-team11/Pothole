@@ -1,5 +1,5 @@
 flask>=3.0
-opencv-python>=4.8
+opencv-python-headless>=4.8   # WSL·서버용 (화면 기능 없는 OpenCV)
 numpy>=1.24
 pillow>=10.0
 scikit-learn>=1.3

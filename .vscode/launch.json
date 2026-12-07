@@ -1,0 +1,44 @@
+{
+  // 실행 및 디버그(Ctrl+Shift+D) 에서 선택 후 F5
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "서버 실행 (app.py, http://localhost:5000)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/app.py",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "서버 실행 (HTTPS, 폰 GPS용)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/app.py",
+      "args": ["--https"],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "모델 학습 (train.py)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/train.py",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "데모 데이터 생성 (make_demo_data.py --gps)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/make_demo_data.py",
+      "args": ["--gps"],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "console": "integratedTerminal"
+    }
+  ]
+}

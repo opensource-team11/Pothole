@@ -70,3 +70,16 @@ curl http://<서버IP>:5000/api/reports?only=pothole
 curl -X PATCH -H "Content-Type: application/json" -d '{"status":"완료"}' http://<서버IP>:5000/api/reports/1
 curl -X DELETE http://<서버IP>:5000/api/reports/1
 ```
+
+## 7. VS Code (WSL Ubuntu)에서 실행
+
+```bash
+cd ~/pothole
+code .
+```
+
+1. 권장 확장(Python, Python Debugger, WSL) 설치
+2. **터미널 → 작업 실행 → `1. 환경 설치`** (가상환경 `.venv` 생성 + 라이브러리 설치)
+3. **실행 및 디버그(Ctrl+Shift+D) → `서버 실행 (app.py)` → F5**
+
+WSL에서는 화면 기능이 없는 `opencv-python-headless`를 사용합니다 (`libGL.so.1` 오류 방지).

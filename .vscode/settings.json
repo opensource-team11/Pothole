@@ -1,0 +1,6 @@
+{
+  // 이 프로젝트의 가상환경(.venv) 파이썬을 기본으로 사용
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+  "python.terminal.activateEnvironment": true,
+  "files.encoding": "utf8"
+}
