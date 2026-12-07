@@ -49,7 +49,7 @@
       <select id="fType"><option value="pothole">포트홀만</option><option value="all">전체</option></select>
       <select id="fStatus"><option value="">모든 상태</option>
         {% for s in statuses %}<option>{{ s }}</option>{% endfor %}</select>
-      <button id="reloadModel" title="train.py로 새 모델을 만든 뒤 클릭">모델 다시 불러오기</button>
+      <button id="reloadModel" title="train_yolo.py 로 새 모델을 만든 뒤 클릭">모델 다시 불러오기</button>
       <span id="modelInfo" style="color:#868e96"></span>
     </div>
     <div id="list"></div>
@@ -59,6 +59,7 @@
 
 <script>
 const STATUSES = {{ statuses|tojson }};
+const ADMIN_REQUIRED = {{ admin_required|tojson }};
 const COLOR = { '접수':'#c92a2a', '처리중':'#e8590c', '완료':'#2b8a3e', normal:'#868e96' };
 const $ = id => document.getElementById(id);
 let reports = [], layer, markers = {}, firstFit = true;
@@ -81,11 +82,15 @@ legend.addTo(map);
 const colorOf = r => r.is_pothole ? COLOR[r.status] : COLOR.normal;
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
+const imgOf = r => `/uploads/${encodeURIComponent(r.det_filename || r.filename)}`;
+const titleOf = r => r.is_pothole
+  ? (r.method === 'yolo' ? `포트홀 ${r.n_detections}개` : '포트홀') : '정상';
+
 function popupHtml(r) {
   const opts = STATUSES.map(s => `<option ${s === r.status ? 'selected' : ''}>${s}</option>`).join('');
   return `<div class="pop">
-    <img src="/uploads/${encodeURIComponent(r.filename)}">
-    <div class="row"><b>#${r.id} ${r.is_pothole ? '포트홀' : '정상'}</b> · 확률 ${Math.round(r.confidence * 100)}%</div>
+    <img src="${imgOf(r)}">
+    <div class="row"><b>#${r.id} ${titleOf(r)}</b> · 신뢰도 ${Math.round(r.confidence * 100)}% <span style="color:#868e96">(${r.method})</span></div>
     <div class="row">${r.created_at}</div>
     <div class="row">${r.latitude}, ${r.longitude} (${r.gps_source})</div>
     ${r.memo ? `<div class="row">📝 ${esc(r.memo)}</div>` : ''}
@@ -114,8 +119,8 @@ function render() {
 
   $('list').innerHTML = shown.map(r => `
     <div class="item" style="border-left-color:${colorOf(r)}" onclick="focusReport(${r.id})">
-      <img src="/uploads/${encodeURIComponent(r.filename)}" loading="lazy">
-      <div><div class="t">#${r.id} ${r.is_pothole ? '포트홀' : '정상'} · ${Math.round(r.confidence * 100)}%</div>
+      <img src="${imgOf(r)}" loading="lazy">
+      <div><div class="t">#${r.id} ${titleOf(r)} · ${Math.round(r.confidence * 100)}%</div>
       <div class="s">${r.status} · ${r.created_at}</div>
       <div class="s">${r.latitude != null ? '📍 ' + r.latitude.toFixed(5) + ', ' + r.longitude.toFixed(5) : '위치 없음'}</div></div>
     </div>`).join('') || '<p style="color:#868e96;text-align:center">신고가 없습니다.</p>';
@@ -139,24 +144,58 @@ async function load() {
   if (open && markers[open[0]]) markers[open[0]].openPopup();
 }
 
+// ---------- 관리자 요청: 서버에 ADMIN_TOKEN 이 설정돼 있으면 토큰을 함께 보냄 ----------
+function getToken() { try { return localStorage.getItem('adminToken') || ''; } catch { return ''; } }
+function setToken(t) { try { t ? localStorage.setItem('adminToken', t) : localStorage.removeItem('adminToken'); } catch {} }
+
+async function adminFetch(url, opts = {}) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const headers = { ...(opts.headers || {}) };
+    const t = getToken();
+    if (t) headers['X-Admin-Token'] = t;
+    const res = await fetch(url, { ...opts, headers });
+    if (res.status !== 401) return res;
+    setToken('');
+    const input = prompt('관리자 토큰을 입력하세요 (Render 대시보드 → Environment → ADMIN_TOKEN)');
+    if (!input) return res;
+    setToken(input.trim());
+  }
+  return fetch(url, opts);
+}
+
+async function checked(res) {
+  if (res.ok) return true;
+  let msg = `오류 ${res.status}`;
+  try { msg = (await res.json()).error || msg; } catch {}
+  alert(msg);
+  return false;
+}
+
 async function setStatus(id, status) {
-  await fetch(`/api/reports/${id}`, { method: 'PATCH',
+  const res = await adminFetch(`/api/reports/${id}`, { method: 'PATCH',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
+  await checked(res);
   await load();
 }
 
 async function removeReport(id) {
   if (!confirm(`#${id} 신고를 삭제할까요?`)) return;
-  await fetch(`/api/reports/${id}`, { method: 'DELETE' });
-  map.closePopup(); await load();
+  const res = await adminFetch(`/api/reports/${id}`, { method: 'DELETE' });
+  if (await checked(res)) map.closePopup();
+  await load();
 }
 
-async function modelInfo(method) {
-  $('modelInfo').textContent = method === 'svm' ? '학습 모델 사용 중' : '규칙 기반(모델 없음)';
+const METHOD_TEXT = { yolo: 'YOLO 모델 사용 중', svm: 'SVM 모델 사용 중', heuristic: '규칙 기반(모델 없음)' };
+function modelInfo(d) {
+  $('modelInfo').textContent = (METHOD_TEXT[d.method] || d.method) + (d.error ? ' ⚠' : '');
+  $('modelInfo').title = d.error || (d.classes ? `클래스: ${Object.values(d.classes).join(', ')}` : '');
 }
-$('reloadModel').onclick = async () =>
-  modelInfo((await (await fetch('/api/model/reload', { method: 'POST' })).json()).method);
-fetch('/api/model').then(r => r.json()).then(d => modelInfo(d.method));
+$('reloadModel').onclick = async () => {
+  const res = await adminFetch('/api/model/reload', { method: 'POST' });
+  if (await checked(res)) modelInfo(await res.json());
+};
+fetch('/api/model').then(r => r.json()).then(modelInfo);
+if (ADMIN_REQUIRED) $('reloadModel').title = '관리자 토큰 필요';
 
 $('fType').onchange = render; $('fStatus').onchange = render;
 load();

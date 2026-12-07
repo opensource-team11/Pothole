@@ -1,43 +1,60 @@
 {
   // 터미널 → 작업 실행(Run Task)
-
   "version": "2.0.0",
   "tasks": [
     {
       "label": "1. 환경 설치 (가상환경 + 라이브러리, 처음 한 번)",
       "type": "shell",
       "command": "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "focus": true
-      },
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
       "problemMatcher": []
     },
     {
       "label": "2. 데모 데이터 생성",
       "type": "shell",
       "command": ".venv/bin/python make_demo_data.py --gps",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
+      "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     },
     {
-      "label": "3. 모델 학습",
+      "label": "4. YOLO 학습 라이브러리 설치 (용량 큼)",
+      "type": "shell",
+      "command": ".venv/bin/pip install -r requirements-train.txt",
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "5. YOLO 학습 + ONNX 변환 (datasets/pothole/data.yaml)",
+      "type": "shell",
+      "command": ".venv/bin/python train_yolo.py --data datasets/pothole/data.yaml --epochs 30 --batch 8",
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "6. 배포 방식으로 실행 (gunicorn)",
+      "type": "shell",
+      "command": "PORT=5000 .venv/bin/gunicorn app:app --bind 0.0.0.0:5000 --workers 1 --threads 4 --timeout 120",
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "7. Cloudflare 터널로 공개 (서버 실행 중일 때)",
+      "type": "shell",
+      "command": "cloudflared tunnel --url http://localhost:5000",
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "new", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "3. (예전 방식) SVM 모델 학습",
       "type": "shell",
       "command": ".venv/bin/python train.py",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "focus": true
-      },
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
       "problemMatcher": []
     }
   ]

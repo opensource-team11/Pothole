@@ -1,15 +1,15 @@
-# 실행 중 생기는 데이터
+# 실행 중 생기는 데이터 (저장소에 올리지 않음)
 potholes.db
 uploads/
-# 학습 데이터·모델
+data/
+# 학습 관련
 dataset/
+datasets/
+runs/
+*.pt
 samples/
-model.joblib
 # 가상환경·캐시
 .venv/
 __pycache__/
 *.pyc
-# YOLO 학습 결과
-datasets/
-runs/
-*.pt
+# 주의: models/pothole.onnx 는 서버가 쓰는 모델이라 저장소에 포함해야 함

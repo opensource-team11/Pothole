@@ -1,0 +1,21 @@
+# Render 배포 설정 (Blueprint). GitHub 저장소 루트에 두고 Render 에서 "New → Blueprint" 로 연결.
+services:
+  - type: web
+    name: pothole-yolo
+    runtime: python
+    plan: free                    # 무료: 512MB RAM, 15분 미사용 시 잠듦, 재시작하면 DB·사진 초기화
+    region: singapore             # 한국에서 가장 가까운 지역
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: ADMIN_TOKEN          # 지도에서 상태 변경·삭제할 때 필요한 비밀번호 (자동 생성)
+        generateValue: true
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ORT_THREADS          # 무료 서버는 CPU 0.1개라 스레드 1개가 가장 안정적
+        value: "1"
+      - key: UPLOAD_LIMIT
+        value: "30"

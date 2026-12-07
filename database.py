@@ -1,9 +1,14 @@
-"""SQLite 저장소: 업로드된 신고(이미지, 위치, 분류 결과)를 보관한다."""
+"""SQLite 저장소: 업로드된 신고(이미지, 위치, 분석 결과)를 보관한다.
+
+DB 파일 위치는 app.py 가 DATA_DIR 환경변수에 맞춰 DB_PATH 를 정한다.
+"""
+import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 DB_PATH = "potholes.db"
+KST = timezone(timedelta(hours=9))   # 클라우드 서버는 보통 UTC 라서 한국 시간으로 고정
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reports (
@@ -11,20 +16,27 @@ CREATE TABLE IF NOT EXISTS reports (
     filename    TEXT    NOT NULL,
     latitude    REAL,
     longitude   REAL,
-    gps_source  TEXT,              -- browser / exif / manual / api
+    gps_source  TEXT,              -- browser / exif / manual / api / none
     is_pothole  INTEGER NOT NULL,  -- 1: 포트홀, 0: 정상
-    confidence  REAL    NOT NULL,  -- 0~1
-    method      TEXT    NOT NULL,  -- svm / heuristic
+    confidence  REAL    NOT NULL,  -- 0~1 (YOLO: 가장 높은 상자 신뢰도)
+    method      TEXT    NOT NULL,  -- yolo / svm / heuristic
     status      TEXT    NOT NULL DEFAULT '접수',  -- 접수 / 처리중 / 완료
     memo        TEXT,
     created_at  TEXT    NOT NULL
 );
 """
 
+# 예전 버전 DB 에 없던 컬럼 (있으면 건너뜀)
+NEW_COLUMNS = {
+    "det_filename": "TEXT",              # 상자를 그린 이미지
+    "boxes": "TEXT",                     # YOLO 상자 JSON
+    "n_detections": "INTEGER DEFAULT 0", # 찾은 포트홀 개수
+}
+
 
 @contextmanager
 def connect():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     try:
         yield conn
@@ -36,15 +48,30 @@ def connect():
 def init_db():
     with connect() as c:
         c.executescript(SCHEMA)
+        have = {r["name"] for r in c.execute("PRAGMA table_info(reports)")}
+        for col, typ in NEW_COLUMNS.items():
+            if col not in have:
+                c.execute(f"ALTER TABLE reports ADD COLUMN {col} {typ}")
 
 
-def add_report(filename, lat, lng, gps_source, is_pothole, confidence, method, memo=""):
+def _row(r):
+    d = dict(r)
+    try:
+        d["boxes"] = json.loads(d["boxes"]) if d.get("boxes") else []
+    except ValueError:
+        d["boxes"] = []
+    return d
+
+
+def add_report(filename, lat, lng, gps_source, result, memo="", det_filename=None):
+    boxes = result.get("boxes") or []
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO reports (filename, latitude, longitude, gps_source, is_pothole,"
-            " confidence, method, memo, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            (filename, lat, lng, gps_source, int(is_pothole), float(confidence),
-             method, memo, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+            "INSERT INTO reports (filename, det_filename, latitude, longitude, gps_source, is_pothole,"
+            " confidence, method, boxes, n_detections, memo, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (filename, det_filename, lat, lng, gps_source, int(result["is_pothole"]),
+             float(result["confidence"]), result["method"], json.dumps(boxes), len(boxes),
+             memo, datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")),
         )
         return cur.lastrowid
 
@@ -55,13 +82,13 @@ def list_reports(only_potholes=False):
         q += " WHERE is_pothole = 1"
     q += " ORDER BY id DESC"
     with connect() as c:
-        return [dict(r) for r in c.execute(q).fetchall()]
+        return [_row(r) for r in c.execute(q).fetchall()]
 
 
 def get_report(rid):
     with connect() as c:
         r = c.execute("SELECT * FROM reports WHERE id = ?", (rid,)).fetchone()
-        return dict(r) if r else None
+        return _row(r) if r else None
 
 
 def update_status(rid, status):
@@ -72,3 +99,8 @@ def update_status(rid, status):
 def delete_report(rid):
     with connect() as c:
         return c.execute("DELETE FROM reports WHERE id = ?", (rid,)).rowcount
+
+
+def count():
+    with connect() as c:
+        return c.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
