@@ -9,3 +9,7 @@ model.joblib
 .venv/
 __pycache__/
 *.pyc
+# YOLO 학습 결과
+datasets/
+runs/
+*.pt
