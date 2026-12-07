@@ -13,3 +13,5 @@ samples/
 __pycache__/
 *.pyc
 # 주의: models/pothole.onnx 는 서버가 쓰는 모델이라 저장소에 포함해야 함
+test_images/
+*:Zone.Identifier

@@ -1,193 +1,203 @@
-# 🕳️ 포트홀 분석 웹서버 (Python + YOLO)
+# 🕳️ YOLO 기반 포트홀 탐지 및 지도 시각화 웹 서비스
 
-스마트폰으로 도로를 찍어 올리면 YOLO가 포트홀 위치를 찾아 상자로 표시하고, GPS 위치를 지도에 기록합니다.
-공개 웹서버(https 주소)로 배포하면 어디서든 폰으로 접속할 수 있습니다.
+스마트폰으로 도로 사진을 찍어 올리면 YOLO 객체 탐지 모델이 포트홀의 위치를 찾고,
+촬영 위치(GPS)를 지도에 표시하는 웹 서비스입니다. 다른 사람도 폰 브라우저로 접속해 바로 사용할 수 있도록
+공개 https 주소로 배포했습니다.
+
+> 실행 방법만 필요하면 [docs/USAGE.md](docs/USAGE.md)를 보세요.
+
+---
+
+## 1. 개요
+
+### 1.1 배경
+
+도로 포트홀은 차량 파손과 사고의 원인이 되지만, 발견과 신고가 사람의 눈과 전화 신고에 의존하는 경우가 많습니다.
+누구나 스마트폰으로 사진을 찍어 올리면 자동으로 포트홀 여부와 위치가 기록되고,
+관리자는 지도에서 처리 현황을 한눈에 볼 수 있는 시스템을 목표로 했습니다.
+
+### 1.2 구현 기능
+
+| 기능 | 설명 |
+|---|---|
+| 이미지·GPS 수신 | 스마트폰 브라우저에서 카메라 촬영, 브라우저 GPS → 실패 시 지도에서 직접 선택 → 사진 EXIF GPS 순으로 위치 확보 |
+| 포트홀 탐지 | YOLO11n 모델이 사진 속 포트홀마다 상자(위치)와 신뢰도를 출력 |
+| 지도 표시 | Leaflet + OpenStreetMap 지도에 신고 위치를 처리 상태별 색으로 표시, 팝업으로 탐지 사진 확인 |
+| 관리 기능 | 처리 상태(접수 → 처리중 → 완료) 변경, 삭제 — 관리자 토큰으로 보호 |
+| 공개 배포 | Cloudflare 터널로 공개 https 주소 연결 (Render 무료 호스팅 설정도 포함) |
+
+### 1.3 사용 기술
+
+| 영역 | 기술 |
+|---|---|
+| 웹 서버 | Python 3.12, Flask, gunicorn |
+| 객체 탐지 | Ultralytics YOLO11n (학습), ONNX Runtime (서버 추론) |
+| 이미지 처리 | OpenCV, Pillow |
+| 저장소 | SQLite |
+| 화면 | HTML/CSS/JavaScript, Leaflet, OpenStreetMap |
+| 학습 환경 | Google Colab (Tesla T4 GPU) |
+| 개발 환경 | Windows + WSL Ubuntu, VS Code |
+| 배포 | Cloudflare Quick Tunnel / Render (Blueprint) |
+
+---
+
+## 2. 시스템 구성
 
 ```
-[폰 브라우저]  ──사진 + GPS──▶  [Flask 웹서버]  ──▶  YOLO (ONNX Runtime)
-   /  신고 화면                        │                  └ 포트홀 상자 + 신뢰도
-                                       ▼
-[아무 브라우저] ◀── 지도/목록 ──  SQLite (potholes.db) + uploads/ (원본·상자 이미지)
-   /map 지도
+ [스마트폰 브라우저]                         [Flask 웹서버 (app.py)]
+  /  신고 화면                                 │
+  ├ 카메라 촬영                                ├ 사진 정리: EXIF 회전 보정, 1600px 축소, 기기·위치 메타데이터 제거
+  ├ 브라우저 GPS / 지도 선택   ──사진+좌표──▶  ├ classifier.py: YOLO → (없으면) SVM → (없으면) 규칙 기반
+  └ 결과 카드 (상자 그린 사진)  ◀──JSON────── ├ yolo_detector.py: ONNX Runtime 추론 + NMS
+                                               └ database.py: SQLite 저장
+ [아무 브라우저]                                     │
+  /map 지도 대시보드          ◀──JSON (10초마다)───┘
+  └ 마커·통계·필터·상태 변경
+
+ 공개 접속: 다른 사람 폰 ──https──▶ Cloudflare ──터널──▶ 노트북의 localhost:5000
 ```
 
-## 파일 구성
+### 2.1 파일 구성
 
 | 파일 | 역할 |
 |---|---|
-| `app.py` | Flask 웹서버 (화면 + API, 관리자 토큰, 업로드 한도) |
-| `yolo_detector.py` | YOLO 추론 — ONNX Runtime 사용, **PyTorch 불필요** (무료 서버 512MB에서도 동작) |
-| `classifier.py` | 분석 방식 자동 선택: YOLO → SVM → 규칙 기반 |
-| `train_yolo.py` | YOLO 학습 → ONNX 변환 → `models/pothole.onnx` 저장 (노트북·Colab용) |
-| `database.py`, `gps_utils.py` | SQLite 저장, 사진 EXIF GPS 추출 |
-| `render.yaml` | Render 무료 배포 설정 |
-| `requirements.txt` | 웹서버용 라이브러리 (가벼움) |
-| `requirements-train.txt` | 학습용 라이브러리 (ultralytics·PyTorch 포함, 무거움) |
-| `train.py`, `make_demo_data.py` | 예전 SVM 방식 (YOLO 모델이 없을 때 대체용) |
-
-**분석 방식 자동 선택:** `models/pothole.onnx`가 있으면 YOLO, 없고 `model.joblib`이 있으면 SVM, 둘 다 없으면 규칙 기반(참고용)으로 동작합니다.
-
----
-
-## 1단계: YOLO 모델 만들기
-
-웹서버에는 `models/pothole.onnx` 파일 하나만 있으면 됩니다. 학습은 GPU가 있는 **Google Colab(무료)** 을 추천합니다. 노트북 CPU로는 몇 시간 걸릴 수 있습니다.
-
-### 데이터셋 준비
-
-1. [Roboflow Universe](https://universe.roboflow.com)에서 `pothole` 검색 → 마음에 드는 데이터셋 선택
-2. **Download Dataset → 형식 `YOLOv8`(또는 YOLO11) → zip 다운로드**
-3. 압축을 풀면 `data.yaml`과 `train/`, `valid/` 폴더가 있습니다
-
-### Google Colab에서 학습 (추천)
-
-1. [colab.research.google.com](https://colab.research.google.com) → 새 노트 → **런타임 → 런타임 유형 변경 → T4 GPU**
-2. 왼쪽 📁에 `train_yolo.py`, `yolo_detector.py`, 데이터셋 zip 업로드
-3. 셀에서 실행:
-   ```
-   !pip install ultralytics onnx onnxslim onnxruntime
-   !unzip -q 데이터셋이름.zip -d datasets/pothole
-   !python train_yolo.py --data datasets/pothole/data.yaml --epochs 50
-   ```
-4. 끝나면 `models/pothole.onnx`를 다운로드해서 프로젝트의 `models/` 폴더에 넣습니다
-
-### 노트북(WSL)에서 학습
-
-```bash
-source .venv/bin/activate
-pip install -r requirements-train.txt          # PyTorch 포함이라 수 GB, 시간이 걸림
-python train_yolo.py --data datasets/pothole/data.yaml --epochs 30 --batch 8
-```
-
-### 모델 확인
-
-```bash
-python train_yolo.py --test 도로사진.jpg        # → 도로사진_det.jpg 에 상자가 그려짐
-```
-
-이미 학습된 `.pt` 가중치가 있다면 `python train_yolo.py --export-only best.pt`로 변환만 하면 됩니다.
-
-> 참고: ultralytics(YOLO)는 AGPL-3.0 라이선스입니다. 학교 과제·개인 프로젝트에는 문제없지만, 상업 서비스로 쓰려면 라이선스를 확인하세요.
+| `app.py` | Flask 웹서버: 화면, REST API, 관리자 토큰, 업로드 한도, 사진 정리 |
+| `yolo_detector.py` | YOLO ONNX 추론: 레터박스 전처리, 출력 해석, NMS, 원본 좌표 복원, 상자 그리기 |
+| `classifier.py` | 사용 가능한 판별 방식 자동 선택 (YOLO → SVM → 규칙 기반) |
+| `database.py` | SQLite 저장·조회·상태 변경, 예전 DB 자동 마이그레이션 |
+| `gps_utils.py` | 사진 EXIF에서 GPS 좌표 추출 (도·분·초 → 십진수) |
+| `train_yolo.py` | YOLO 학습 → ONNX 변환 → 시험 |
+| `train.py`, `make_demo_data.py` | 초기 SVM 방식 학습·데모 데이터 |
+| `templates/upload.html` | 스마트폰 신고 화면 |
+| `templates/dashboard.html` | 지도 대시보드 |
+| `render.yaml` | Render 무료 호스팅 배포 설정 |
+| `docs/colab_training.md` | Colab 학습 절차 |
+| `docs/USAGE.md` | 설치·실행·배포 방법 |
 
 ---
 
-## 2단계: 내 노트북에서 실행해 보기
+## 3. 개발 과정
+
+커밋 기록이 아래 단계와 같습니다 (`git log --oneline`).
+
+| 단계 | 날짜 | 내용 |
+|---|---|---|
+| 1 | 11/14 | 프로젝트 초기 구성 (목표, 기술 선정) |
+| 2 | 11/14 | 저장소(SQLite)와 사진 EXIF GPS 추출 |
+| 3 | 11/14 | 1차 분류기: HOG·LBP·색상 특징 + SVM, 모델이 없을 때의 규칙 기반 판별 |
+| 4 | 11/14 | Flask 웹서버, 스마트폰 신고 화면, 지도 대시보드 |
+| 5 | 11/17 | WSL Ubuntu + VS Code 개발 환경 (작업·디버그 설정, headless OpenCV) |
+| 6 | 11/24 | YOLO 학습·ONNX 변환 스크립트와 ONNX Runtime 추론 모듈 |
+| 7 | 11/24 | 서버에 YOLO 적용, 상자 그린 결과 이미지, 공개 서버 대비 보안 기능 |
+| 8 | 11/24 | 배포 설정 (Render Blueprint, gunicorn) |
+| 9 | 11/30 | Cloudflare 터널로 공개 배포, 보고서 정리 |
+
+### 3.1 1차 버전: SVM 분류 (단계 1~5)
+
+처음에는 사진 한 장 전체를 "포트홀 / 정상"으로 나누는 **분류** 방식으로 만들었습니다.
+
+- **특징 추출:** 128×128로 줄인 사진에서 HOG(가장자리 방향 = 모양), LBP(표면 질감), HSV 색상 히스토그램을 뽑아 약 1,900차원 벡터로 만듦
+- **분류:** 표준화 + RBF 커널 SVM, 확률 보정(CalibratedClassifierCV), GridSearchCV로 하이퍼파라미터 탐색
+- **규칙 기반 대체:** 모델이 없을 때는 적응형 이진화로 주변보다 어두운 영역을 찾고, 꽉 찬 정도·둥근 정도·명암 차이·크기 점수로 추정
+
+**한계:** 사진에 포트홀이 몇 개 있는지, 어디에 있는지 알 수 없고, 그림자·맨홀·젖은 노면과 구분이 어려웠습니다.
+
+### 3.2 2차 버전: YOLO 객체 탐지 (단계 6~7)
+
+포트홀의 **위치와 개수**까지 알기 위해 객체 탐지 모델 YOLO로 바꿨습니다.
+
+- **학습은 Colab, 추론은 ONNX Runtime:** ultralytics(PyTorch 포함)는 용량이 커서 서버에 두지 않고,
+  학습한 모델을 ONNX로 변환해 서버는 `onnxruntime`만으로 추론합니다. 무료 호스팅(메모리 512MB)에도 들어가도록 하기 위한 선택입니다.
+- **후처리 직접 구현 (`yolo_detector.py`):**
+  1. 레터박스: 비율을 유지하며 640×640에 맞추고 남는 부분을 회색으로 채움
+  2. 출력 `(1, 5, 8400)` 해석: 8,400개 후보 상자 × (중심x, 중심y, 너비, 높이, 포트홀 점수)
+  3. 신뢰도 0.35 미만 제거 → NMS로 겹치는 상자 정리 → 레터박스 좌표를 원본 사진 좌표로 복원
+  4. YOLO26·분할(seg) 모델의 다른 출력 형식도 처리하도록 일반화
+- **분석 방식 자동 선택:** 모델 파일이 없거나 손상돼도 SVM → 규칙 기반으로 계속 동작
+
+### 3.3 공개 배포 (단계 7~9)
+
+다른 사람이 자기 폰으로 접속해 쓸 수 있도록 공개 https 주소가 필요했습니다.
+
+| 시도 | 결과 |
+|---|---|
+| 같은 Wi-Fi에서 노트북 IP로 접속 | WSL은 내부 가상 네트워크라 폰에서 바로 접속 불가. 포트 전달·방화벽 설정이 필요하고 같은 Wi-Fi에서만 가능 |
+| Hugging Face Spaces | Docker 앱은 유료 플랜이 필요해 제외 |
+| Render 무료 호스팅 | 설정(`render.yaml`) 완료. 단, 15분 미사용 시 잠들고 그때 DB·사진이 초기화됨 |
+| **Cloudflare Quick Tunnel** | **채택.** 노트북 서버에 공개 https 주소를 연결. 계정·공유기 설정 없이 정식 인증서로 열려 폰 카메라·GPS도 동작하고, 데이터가 노트북에 유지됨 |
+
+공개 주소로 열리므로 다음 보호 기능을 넣었습니다.
+- **관리자 토큰:** 상태 변경·삭제·모델 다시 불러오기는 `X-Admin-Token` 헤더가 맞아야 허용 (`hmac.compare_digest`로 비교)
+- **업로드 한도:** 같은 IP는 10분에 30장까지
+- **사진 메타데이터 제거:** 업로드된 사진에서 기기 정보·촬영 위치 등 EXIF를 지우고 저장
+- **업로드 크기 제한:** 15MB
+
+---
+
+## 4. 결과
+
+### 4.1 모델 학습 결과
+
+| 항목 | 값 |
+|---|---|
+| 데이터셋 | Roboflow Universe "Pothhole" v1 (YOLOv11 형식) |
+| 모델 | YOLO11n (파라미터 약 260만 개, 6.4 GFLOPs) |
+| 학습 | 50 epoch, 입력 640×640, Google Colab Tesla T4, 약 7분 |
+| 검증 데이터 | 사진 133장, 포트홀 330개 |
+| 정밀도(Precision) | **0.741** — 찾은 상자 중 실제 포트홀 비율 |
+| 재현율(Recall) | **0.724** — 실제 포트홀 중 찾아낸 비율 |
+| mAP50 | **0.788** |
+| mAP50-95 | 0.498 |
+| ONNX 모델 크기 | 10.2MB |
+| 추론 속도 (T4 GPU) | 사진 1장당 약 4.5ms |
+
+### 4.2 서비스 동작
+
+- 노트북(WSL)에서 서버 실행 후 `분석 방식: yolo`로 모델 적용 확인
+- Cloudflare 터널(서울 리전 연결)로 공개 https 주소를 만들어 다른 사람 폰에서 접속·신고 확인
+- 서버 메모리 사용량: 모델 제외 약 144MB (무료 호스팅 512MB 이내)
+
+> 실행 화면 캡처는 `docs/images/`에 넣고 아래에 연결하면 됩니다.
+> 예: `![신고 화면](docs/images/upload.png)`
+
+### 4.3 테스트
+
+배포 전에 다음 항목을 자동 테스트로 확인했습니다.
+
+- YOLO 후처리: YOLOv8/11, 분할 모델, 다중 클래스, end-to-end 출력 형식 각각에서 상자 좌표 복원과 NMS 확인
+- 웹서버 24개 항목: YOLO 업로드, 상자 좌표, 결과 이미지 저장, EXIF 위치 대체, 잘못된 파일·확장자 거부,
+  업로드 한도(429), 크기 초과(413), 관리자 토큰(401/200), 삭제 시 파일 정리, 예전 DB 마이그레이션, 모델 손상 시 대체 동작
+
+---
+
+## 5. 한계와 개선 방향
+
+| 한계 | 개선 방향 |
+|---|---|
+| 사용자가 사진을 한 장씩 직접 찍어 올려야 함 | 카메라를 켜 두면 일정 간격으로 프레임을 자동 추출해 전송 |
+| GPS 오차(수 m~수십 m)와 같은 포트홀의 중복 신고 | 촬영 시각 기준 GPS 보간, 거리·이동 방향으로 같은 포트홀 판정 |
+| 작은 데이터셋으로 학습 (mAP50 0.79) | 국내 도로 사진 추가 수집, 더 큰 모델(YOLO11s) 시험 |
+| 터널 주소가 실행할 때마다 바뀌고 노트북이 켜져 있어야 함 | Cloudflare 계정의 고정 터널, 또는 데이터 보존이 되는 서버에 배포 |
+| Render 무료 요금제는 재시작 시 데이터 초기화 | 외부 DB·저장소 연결 |
+
+---
+
+## 6. 실행 방법 요약
 
 ```bash
 cd ~/pothole
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python app.py
+# models/pothole.onnx 를 넣은 뒤
+python app.py                                   # http://localhost:5000
 ```
 
-브라우저: 신고 화면 `http://localhost:5000/`, 지도 `http://localhost:5000/map`
-
-서버 시작 줄에 `분석 방식: yolo`가 나오면 YOLO 모델이 적용된 것입니다.
-
----
-
-## 3단계: 웹서버로 공개하기
-
-두 가지 방법 중 고르세요.
-
-| | A. Render 무료 호스팅 | B. Cloudflare 터널 |
-|---|---|---|
-| 주소 | `https://pothole-yolo-xxxx.onrender.com` (고정) | `https://랜덤.trycloudflare.com` (켤 때마다 바뀜) |
-| 노트북 꺼도 되나 | ✅ 됨 | ❌ 노트북에서 서버가 켜져 있어야 함 |
-| 데이터 유지 | ❌ 15분 미사용·재시작 시 **DB·사진 초기화** | ✅ 노트북에 그대로 저장 |
-| 분석 속도 | 느림 (무료 CPU 0.1개) | 노트북 CPU 속도 |
-| 계정 | GitHub + Render 가입 | 필요 없음 |
-| 어울리는 용도 | 발표·시연용 고정 주소 | 실제로 데이터를 쌓으며 테스트 |
-
-### A. Render 무료 호스팅
-
-**1) GitHub에 올리기** (`models/pothole.onnx` 포함)
-
+공개 배포:
 ```bash
-cd ~/pothole
-git init
-git add .
-git commit -m "포트홀 YOLO 웹서버"
-```
-GitHub에서 새 저장소(예: `pothole-yolo`)를 만든 뒤 화면에 나오는 `git remote add origin ...`, `git push -u origin main` 명령을 실행합니다.
-`.gitignore`가 DB·업로드 사진·가상환경은 자동으로 빼 줍니다.
-
-**2) Render 연결**
-
-1. [render.com](https://render.com) → GitHub 계정으로 가입
-2. **New → Blueprint** → 방금 만든 저장소 선택
-3. `render.yaml`을 읽어 설정이 자동으로 채워집니다 → **Apply**
-4. 빌드가 끝나면(3~5분) `https://pothole-yolo-xxxx.onrender.com` 주소가 생깁니다
-
-**3) 관리자 토큰 확인**
-
-Render 대시보드 → 서비스 → **Environment** → `ADMIN_TOKEN` 값을 복사해 둡니다.
-지도 화면에서 상태 변경·삭제를 처음 할 때 이 값을 물어봅니다. 아무나 지우지 못하게 막는 비밀번호입니다.
-
-**4) 폰에서 접속**
-
-`https://pothole-yolo-xxxx.onrender.com/` — 정식 인증서가 있어 경고 없이 열리고, 카메라·GPS도 바로 동작합니다.
-
-**무료 요금제 주의사항**
-- 15분 동안 접속이 없으면 잠듭니다. 다음 접속 때 깨어나는 데 최대 1분 걸립니다.
-- 잠들거나 재배포되면 **신고 기록과 사진이 모두 사라집니다** (무료 서버는 디스크를 보관하지 않음).
-- 무료 CPU가 매우 느려서 사진 한 장 분석에 몇 초가 걸릴 수 있습니다.
-- 모델을 바꾸면 `models/pothole.onnx`를 교체해 `git push` → Render가 자동으로 다시 배포합니다.
-
-### B. Cloudflare 터널 (데이터 유지)
-
-노트북에서 서버를 켜 둔 채 공개 https 주소를 연결합니다. 계정도, 공유기·WSL 네트워크 설정도 필요 없습니다.
-
-```bash
-# cloudflared 설치 (처음 한 번)
-curl -LO https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-sudo dpkg -i cloudflared-linux-amd64.deb
-
-# 터미널 1: 서버
-cd ~/pothole && source .venv/bin/activate
-ADMIN_TOKEN=원하는비밀번호 TRUST_PROXY=1 python app.py
-
-# 터미널 2: 터널
-cloudflared tunnel --url http://localhost:5000
+ADMIN_TOKEN=비밀번호 TRUST_PROXY=1 python app.py     # 터미널 1
+cloudflared tunnel --url http://localhost:5000      # 터미널 2 → https://…trycloudflare.com
 ```
 
-터미널 2에 `https://xxxx-xxxx.trycloudflare.com` 주소가 나오면 폰에서 그 주소로 접속합니다.
-Ctrl+C로 끄면 주소가 사라지고, 다시 켜면 새 주소가 생깁니다. 공개 주소이므로 `ADMIN_TOKEN`을 꼭 설정하세요.
+자세한 내용: [docs/USAGE.md](docs/USAGE.md), 모델 학습: [docs/colab_training.md](docs/colab_training.md)
 
----
-
-## 환경변수
-
-| 이름 | 기본값 | 설명 |
-|---|---|---|
-| `ADMIN_TOKEN` | (없음) | 설정하면 상태 변경·삭제·모델 다시 불러오기에 필요. **공개 서버에서는 필수** |
-| `DATA_DIR` | `.` | DB와 사진을 저장할 폴더 |
-| `YOLO_MODEL` | `models/pothole.onnx` | YOLO 모델 경로 |
-| `YOLO_CONF` | `0.35` | 이 값 이상인 상자만 포트홀로 인정. 오탐이 많으면 올리고, 놓치면 내림 |
-| `UPLOAD_LIMIT` | `30` | IP 하나가 10분 동안 올릴 수 있는 사진 수 |
-| `MAX_UPLOAD_MB` | `15` | 업로드 최대 크기 |
-| `TRUST_PROXY` | (없음) | `1`이면 Render·Cloudflare가 넘겨준 실제 접속 IP 사용 (업로드 한도 계산용) |
-| `ORT_THREADS` | 자동 | YOLO 추론 스레드 수 |
-
-## API
-
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| POST | `/api/report` | multipart: `image`, `lat`, `lng`, `gps_source`, `memo` → 분석 결과 (상자 목록 `boxes` 포함) |
-| GET | `/api/reports?only=pothole` | 신고 목록 |
-| PATCH | `/api/reports/<id>` | `{"status":"처리중"}` — 헤더 `X-Admin-Token` 필요 |
-| DELETE | `/api/reports/<id>` | 삭제 — 헤더 `X-Admin-Token` 필요 |
-| GET | `/api/model` | 분석 방식, 클래스, 입력 크기 |
-| GET | `/healthz` | 서버 상태 |
-
-## 자주 나는 오류
-
-| 증상 | 원인 | 해결 |
-|---|---|---|
-| 서버 시작 줄에 `분석 방식: heuristic` | `models/pothole.onnx`가 없음 | 1단계에서 만든 파일을 `models/`에 넣기 |
-| `✘ YOLO 모델을 불러오지 못했습니다` | 파일 손상 또는 onnxruntime 미설치 | `pip install -r requirements.txt`, 모델 다시 변환 |
-| Render 빌드 성공, 접속 시 오래 로딩 | 잠들었다 깨어나는 중 | 최대 1분 기다리기 |
-| Render에서 신고 기록이 사라짐 | 무료 서버 특성 (위 주의사항) | 데이터를 남기려면 B. 터널 사용 |
-| 지도에서 상태 변경 시 토큰을 계속 물어봄 | 토큰이 틀림 | Render → Environment 의 `ADMIN_TOKEN` 값 확인 |
-| `429 잠시 후 다시 시도` | 10분 업로드 한도 초과 | 기다리거나 `UPLOAD_LIMIT` 올리기 |
-| 폰에서 위치가 안 잡힘 | `http://`로 접속 | `https://` 주소로 접속 (Render·터널은 자동 https) |
+> 참고: Ultralytics YOLO는 AGPL-3.0 라이선스입니다.
